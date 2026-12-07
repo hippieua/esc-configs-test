@@ -1,0 +1,13 @@
+# Everything that is not the page itself stays out of the deployment.
+.git
+.github
+.gitignore
+.assetsignore
+.wrangler
+node_modules
+configs
+tests
+tools
+README.md
+package.json
+wrangler.jsonc

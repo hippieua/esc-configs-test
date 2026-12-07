@@ -1,0 +1,10 @@
+{
+  // The page is served as static assets of a Cloudflare Worker on its own host, behind Cloudflare Access.
+  // Deploy: npx wrangler deploy
+  "name": "esc-configs",
+  "compatibility_date": "2026-12-03",
+  "workers_dev": false,      // no open copy on *.workers.dev: the Access rule covers only the custom host
+  "preview_urls": false,
+  "routes": [{ "pattern": "esc.hippie.com.ua", "custom_domain": true }],
+  "assets": { "directory": "." }
+}
