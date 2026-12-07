@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Конфігурації ESC</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Конфігурації ESC</h1>
+      <p class="sub" id="model-title"></p>
+    </header>
+
+    <p class="banner bad" id="no-serial" hidden>
+      Цей браузер не підтримує Web Serial. Відкрийте сторінку в Chrome або Edge на комп'ютері.
+    </p>
+
+    <section aria-labelledby="h-device">
+      <h2 id="h-device">Прилад</h2>
+      <div class="row">
+        <button id="connect" type="button">Підключити прилад</button>
+        <span id="device-state" class="state">Не підключено</span>
+      </div>
+      <dl id="device-info" hidden>
+        <dt>Прошивка</dt><dd id="device-fw"></dd>
+        <dt>Конфігурація в приладі</dt><dd id="device-config"></dd>
+      </dl>
+    </section>
+
+    <section aria-labelledby="h-list">
+      <h2 id="h-list">Конфігурації в репозиторії</h2>
+      <p id="list-state" class="state">Завантаження…</p>
+      <ul id="list"></ul>
+    </section>
+
+    <section aria-labelledby="h-editor">
+      <h2 id="h-editor">Конструктор</h2>
+      <form id="editor" autocomplete="off">
+        <label class="field">
+          <span>Назва (до 24 знаків)</span>
+          <input id="name" type="text" maxlength="24" required>
+        </label>
+        <div id="items"></div>
+        <p id="problems" class="state bad" hidden></p>
+        <div class="row">
+          <button id="write" type="button" class="primary" disabled>Записати в прилад</button>
+          <button id="download" type="button">Зберегти файл</button>
+          <button id="defaults" type="button">Заводські значення</button>
+        </div>
+      </form>
+      <p id="result" class="banner" role="status" hidden></p>
+    </section>
+  </main>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
