@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
 
 import {
@@ -65,7 +65,7 @@ test("config check agrees with tools/check_configs.py on the same cases", () => 
 });
 
 test("repository configurations pass and keep their layout", () => {
-  for (const file of ["factory-defaults.json", "test-plane-6s.json"]) {
+  for (const file of readdirSync(new URL("../configs/", import.meta.url)).filter((f) => f.endsWith(".json"))) {
     const text = readFileSync(new URL("../configs/" + file, import.meta.url), "utf8").replace(/\r\n/g, "\n");
     const config = JSON.parse(text);
     assert.deepEqual(checkConfig(config, model), [], file);
