@@ -15,6 +15,7 @@ let deviceConfig = null; // {values, name, file} as read from the device, or nul
 let deviceProto = 1;     // USB exchange protocol of the connected device
 let selectedFile = null;
 let selectedConfig = null; // the repository's content of selectedFile
+const repoFiles = new Map(); // file name -> configuration, as listed from the repository
 
 // ---- serial ----
 
@@ -195,6 +196,12 @@ function updateButtons() {
   $("follow").textContent = file
     ? `Це конфігурація ${file} з репозиторію: прилад із Wi-Fi стежитиме за цим файлом і сам встановить його зміни.`
     : "Цієї конфігурації в такому вигляді немає в репозиторії: прилад не оновлюватиме її сам.";
+  const target = saveTarget(config);
+  $("save-mode").textContent = !target ? ""
+    : target.mode === "same" ? `У ${target.file} вже саме така конфігурація.`
+    : target.mode === "update" ? `Буде запропоновано зміну наявного файлу ${target.file}. Після злиття прилади з Wi-Fi, що стежать за ним, оновляться самі.`
+    : `Буде запропоновано новий файл ${target.file}.`;
+  $("save-send").disabled = problems.length > 0 || !target || target.mode === "same";
   $("wifi-write").disabled = !device || buildWifiPayload($("wifi-ssid").value, $("wifi-password").value) === null;
   $("download").disabled = problems.length > 0;
   // Mark what differs from the device, so a write is never a surprise.
@@ -206,6 +213,64 @@ function updateButtons() {
 /** The repository file the device may follow: only when the editor holds that file's content unchanged. */
 function fileToFollow(config) {
   return selectedFile && sameConfig(config, selectedConfig) ? selectedFile : "";
+}
+
+/** What "save to the repository" would do with the editor's content: {file, mode: "new" | "update" | "same"} or null. */
+function saveTarget(config) {
+  const stem = $("save-file").value;
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(stem)) return null;
+  const file = `${stem}.json`;
+  const existing = repoFiles.get(file);
+  return { file, mode: !existing ? "new" : sameConfig(config, existing) ? "same" : "update" };
+}
+
+async function saveToRepository() {
+  const config = currentConfig();
+  const target = saveTarget(config);
+  if (!target || target.mode === "same" || checkConfig(config, model).length > 0) return;
+  const el = $("save-result");
+  const show = (kind, text, link) => {
+    el.hidden = false;
+    el.className = `banner ${kind}`;
+    el.textContent = text;
+    if (link) {
+      const a = document.createElement("a");
+      a.href = link;
+      a.target = "_blank";
+      a.rel = "noopener";
+      a.textContent = link;
+      el.append(" ", a);
+    }
+  };
+  $("save-send").disabled = true;
+  try {
+    const response = await fetch("/api/save", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ file: target.file, mode: target.mode, config }),
+    });
+    const result = await response.json();
+    // Only a GitHub pull request address is shown as a link.
+    if (response.ok && typeof result.url === "string" && result.url.startsWith(`https://github.com/${REPO.owner}/${REPO.name}/pull/`)) {
+      show("good", "Запит на зміну створено. Конфігурація потрапить у репозиторій після злиття:", result.url);
+    } else {
+      const why = {
+        access: "Вхід не підтверджено. Оновіть сторінку і увійдіть знову.",
+        exists: "Файл із такою назвою вже є в репозиторії. Оновіть сторінку.",
+        missing: "Такого файлу в репозиторії вже немає. Оновіть сторінку.",
+        same: "У репозиторії вже саме така конфігурація.",
+        file: "Недопустима назва файлу.",
+        config: "Конфігурація не пройшла перевірку.",
+        setup: "Збереження ще не налаштоване на сервері.",
+        github: "GitHub відхилив запит. Спробуйте пізніше.",
+      }[result.error] ?? "Сервер відповів неочікувано.";
+      show("bad", `Не збережено. ${why}`);
+    }
+  } catch {
+    show("bad", "Не збережено: сервер не відповів.");
+  } finally {
+    updateButtons();
+  }
 }
 
 function showResult(kind, text) {
@@ -321,6 +386,8 @@ function buildEditor() {
   $("wifi-ssid").addEventListener("input", updateButtons);
   $("wifi-password").addEventListener("input", updateButtons);
   $("wifi-write").addEventListener("click", writeWifi);
+  $("save-file").addEventListener("input", updateButtons);
+  $("save-send").addEventListener("click", saveToRepository);
   $("defaults").addEventListener("click", () => {
     selectedFile = null;
     selectedConfig = null;
@@ -357,6 +424,7 @@ async function loadList() {
         continue;
       }
       if (checkConfig(config, model).length > 0) continue; // a file the device would refuse is not offered
+      repoFiles.set(entry.name, config);
       const li = document.createElement("li");
       const button = document.createElement("button");
       button.type = "button";
@@ -370,6 +438,7 @@ async function loadList() {
       button.addEventListener("click", () => {
         selectedFile = entry.name;
         selectedConfig = config;
+        $("save-file").value = entry.name.slice(0, -5);
         markSelected();
         showConfig(config);
       });
@@ -379,6 +448,7 @@ async function loadList() {
     }
     $("list-state").textContent = shown === 0 ? "У репозиторії немає придатних конфігурацій." : "";
     $("list-state").hidden = shown !== 0;
+    updateButtons();
   } catch {
     $("list-state").textContent = "Не вдалося отримати список із GitHub. Конструктор і запис у прилад працюють без нього.";
     $("list-state").className = "state bad";
