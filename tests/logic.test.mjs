@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import {
-  LineSplitter, buildPayload, checkConfig, configFileText, crc32, fromHex, modelMaxima, nameOk, parseGetReply, parseInfo,
+  LineSplitter, buildPayload, buildPayload2, buildWifiPayload, checkConfig, configFileText, crc32, fromHex, modelMaxima,
+  nameOk, parseGet2Reply, parseGetReply, parseInfo, parseNet, sameConfig,
 } from "../logic.js";
 
 const model = JSON.parse(readFileSync(new URL("../models/skywalker-120a-v2.json", import.meta.url), "utf8"));
@@ -83,4 +84,49 @@ test("line splitter", () => {
   assert.deepEqual(s.push("I (12) boot\r\n@ok pro"), ["I (12) boot"]);
   assert.deepEqual(s.push("to=1\n\n@err"), ["@ok proto=1"]);
   assert.deepEqual(s.push(" busy\r"), ["@err busy"]);
+});
+
+test("protocol 2 payloads equal the lines of the bench tool (tools/usb_config.py of the firmware repository)", () => {
+  const values = [0, 0, 0, 4, 1, 0, 1, 0, 0, 3, 0, 0, 0, 0, 0];
+  assert.equal(buildPayload2(values, "Good", "good.json"),
+    "000000040100010000030000000000 476f6f64 676f6f642e6a736f6e 246e5c24");
+  // without a file the checksum is that of the protocol 1 line: the same bytes
+  assert.equal(buildPayload2(values, "Good", ""), "000000040100010000030000000000 476f6f64 - 6c910236");
+  assert.equal(buildPayload2(values, "Good", null), buildPayload2(values, "Good", ""));
+});
+
+test("get2 reply round trip and refusals", () => {
+  const payload = buildPayload2(good.values, good.name, "test.json");
+  assert.deepEqual(parseGet2Reply("@ok " + payload), { values: good.values, name: good.name, file: "test.json" });
+  assert.deepEqual(parseGet2Reply("@ok " + buildPayload2(good.values, good.name, "")),
+    { values: good.values, name: good.name, file: "" });
+  assert.equal(parseGet2Reply("@err none"), null);
+  assert.equal(parseGet2Reply("@ok " + buildPayload(good.values, good.name)), null); // a protocol 1 reply
+  assert.equal(parseGet2Reply("@ok " + payload.slice(0, -1) + (payload.endsWith("0") ? "1" : "0")), null);
+  assert.equal(parseGet2Reply("@ok " + payload.replace("00", "01")), null);
+});
+
+test("wifi payload", () => {
+  assert.equal(buildWifiPayload("Workshop 2.4", "password1"), "576f726b73686f7020322e34 70617373776f726431 3e7948f6");
+  assert.equal(buildWifiPayload("Open", ""), "4f70656e - 04422c9a");
+  assert.equal(buildWifiPayload("", "password1"), null);
+  assert.equal(buildWifiPayload("x".repeat(33), "password1"), null);
+  assert.equal(buildWifiPayload("Net", "short"), null);
+  assert.equal(buildWifiPayload("Net", "x".repeat(64)), null);
+  assert.notEqual(buildWifiPayload("Мережа", "x".repeat(63)), null);
+});
+
+test("net reply", () => {
+  assert.deepEqual(parseNet("@ok state=off ssid=-"), { state: "off", ssid: "" });
+  assert.deepEqual(parseNet("@ok state=joining ssid=576f726b73686f7020322e34"), { state: "joining", ssid: "Workshop 2.4" });
+  assert.equal(parseNet("@ok state=off"), null);
+  assert.equal(parseNet("@err unknown"), null);
+  assert.equal(parseNet("@ok state=off ssid=ff"), null); // not UTF-8
+});
+
+test("the file is followed only for an unchanged repository configuration", () => {
+  assert.equal(sameConfig(good, { ...good }), true);
+  assert.equal(sameConfig(good, { ...good, name: "Інша" }), false);
+  assert.equal(sameConfig(good, { ...good, values: good.values.map((v, i) => (i === 3 ? 0 : v)) }), false);
+  assert.equal(sameConfig(good, null), false);
 });

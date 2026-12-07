@@ -1,5 +1,5 @@
 // Pure logic of the configuration page: no DOM, no serial port. Tested with `node --test`.
-// The line formats are those of the programmer firmware (usb_cmd.h, USB exchange protocol 1).
+// The line formats are those of the programmer firmware (usb_cmd.h, USB exchange protocols 1 and 2).
 
 export const NAME_MAX_CHARS = 24;
 
@@ -99,6 +99,67 @@ export function parseGetReply(line, slots = 15) {
     return null;
   }
   return { values: Array.from(values), name };
+}
+
+/** Hex fields followed by the CRC-32 of their bytes; an empty field is "-". The shape of every protocol 2 line. */
+export function buildFields(parts) {
+  const total = parts.reduce((n, part) => n + part.length, 0);
+  const all = new Uint8Array(total);
+  let at = 0;
+  for (const part of parts) {
+    all.set(part, at);
+    at += part.length;
+  }
+  return [...parts.map((part) => (part.length ? toHex(part) : "-")), crc32(all).toString(16).padStart(8, "0")].join(" ");
+}
+
+/** "<values> <name> <file> <crc>": what follows "@put2 " and what "@get2" returns after "@ok ". */
+export function buildPayload2(values, name, file) {
+  const enc = new TextEncoder();
+  return buildFields([Uint8Array.from(values), enc.encode(name), enc.encode(file ?? "")]);
+}
+
+/** Parses the reply to @get2. Returns {values, name, file} (file "" when none) or null when the line is not valid. */
+export function parseGet2Reply(line, slots = 15) {
+  const parts = line.split(" ");
+  if (parts.length !== 5 || parts[0] !== "@ok" || !/^[0-9a-f]{8}$/.test(parts[4])) return null;
+  const fields = parts.slice(1, 4).map((part) => (part === "-" ? new Uint8Array(0) : fromHex(part)));
+  if (fields.includes(null) || fields[0].length !== slots) return null;
+  if (buildFields(fields) !== parts.slice(1).join(" ").toLowerCase()) return null;
+  try {
+    const dec = new TextDecoder("utf-8", { fatal: true });
+    return { values: Array.from(fields[0]), name: dec.decode(fields[1]), file: dec.decode(fields[2]) };
+  } catch {
+    return null;
+  }
+}
+
+/** What follows "@wifi ". Null unless the name is 1..32 bytes and the password is empty or 8..63 bytes. */
+export function buildWifiPayload(ssid, password) {
+  const enc = new TextEncoder();
+  const parts = [enc.encode(ssid), enc.encode(password)];
+  if (parts[0].length < 1 || parts[0].length > 32) return null;
+  if (parts[1].length !== 0 && (parts[1].length < 8 || parts[1].length > 63)) return null;
+  if ([...parts[0], ...parts[1]].includes(0)) return null;
+  return buildFields(parts);
+}
+
+/** Parses "@ok state=<word> ssid=<hex|->" into {state, ssid}, or null. */
+export function parseNet(line) {
+  const m = /^@ok state=([a-z]+) ssid=(-|[0-9a-f]+)$/.exec(line);
+  if (!m) return null;
+  const bytes = m[2] === "-" ? new Uint8Array(0) : fromHex(m[2]);
+  if (bytes === null) return null;
+  try {
+    return { state: m[1], ssid: new TextDecoder("utf-8", { fatal: true }).decode(bytes) };
+  } catch {
+    return null;
+  }
+}
+
+/** True when the editor holds exactly the repository's configuration: only then the device may follow its file. */
+export function sameConfig(a, b) {
+  return !!a && !!b && a.name === b.name && a.values.length === b.values.length && a.values.every((v, i) => v === b.values[i]);
 }
 
 /** Parses "@ok proto=1 fw=1.0.0 model=... busy=0 config=1" into an object, or null. */

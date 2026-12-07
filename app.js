@@ -1,7 +1,8 @@
 // The configuration page: lists configurations from the repository, edits one, loads it into a programmer over Web Serial.
 // All text from the repository and from the device goes into the page with textContent only.
 import {
-  LineSplitter, buildPayload, checkConfig, configFileText, modelMaxima, parseGetReply, parseInfo,
+  LineSplitter, buildPayload, buildPayload2, buildWifiPayload, checkConfig, configFileText, modelMaxima, parseGet2Reply,
+  parseGetReply, parseInfo, parseNet, sameConfig,
 } from "./logic.js";
 import { MODEL_ID, REPO } from "./settings.js";
 
@@ -10,8 +11,10 @@ const REPLY_TIMEOUT_MS = 3000;
 
 let model = null;
 let device = null;      // Device, when connected
-let deviceConfig = null; // {values, name} as read from the device, or null
+let deviceConfig = null; // {values, name, file} as read from the device, or null
+let deviceProto = 1;     // USB exchange protocol of the connected device
 let selectedFile = null;
+let selectedConfig = null; // the repository's content of selectedFile
 
 // ---- serial ----
 
@@ -84,6 +87,11 @@ class Device {
   }
 }
 
+const NET_STATES = {
+  off: "радіо вимкнено", joining: "підключається", checking: "перевіряє оновлення", ap: "чекає налаштування",
+  updating: "оновлює прошивку", restarting: "перезапускається",
+};
+
 function describe(config) {
   if (!config) return "немає";
   const name = config.name || "Без назви";
@@ -96,11 +104,20 @@ async function refreshDevice() {
   if (!info) throw new Error("info");
   if (info.proto !== "1" && info.proto !== "2") throw new Error("proto");
   if (info.model !== model.id) throw new Error("model");
-  const reply = await device.exchange("@get");
-  deviceConfig = reply === "@err none" ? null : parseGetReply(reply, model.slots);
+  deviceProto = Number(info.proto);
+  const reply = await device.exchange(deviceProto >= 2 ? "@get2" : "@get");
+  deviceConfig = reply === "@err none" ? null
+    : deviceProto >= 2 ? parseGet2Reply(reply, model.slots) : parseGetReply(reply, model.slots);
   if (reply !== "@err none" && !deviceConfig) throw new Error("get");
   $("device-fw").textContent = info.fw;
   $("device-config").textContent = describe(deviceConfig);
+  let net = null;
+  if (deviceProto >= 2) net = parseNet(await device.exchange("@net"));
+  $("device-file").textContent = deviceProto < 2 ? "прошивка без Wi-Fi"
+    : deviceConfig?.file ? `${deviceConfig.file} — прилад оновлює конфігурацію сам` : "немає — прилад не оновлює конфігурацію сам";
+  $("device-net").textContent = !net ? "немає в цій прошивці"
+    : net.ssid ? `мережа «${net.ssid}» (${NET_STATES[net.state] ?? net.state})` : `мережу не задано (${NET_STATES[net.state] ?? net.state})`;
+  $("wifi").hidden = deviceProto < 2;
   $("device-info").hidden = false;
   $("device-state").textContent = "Підключено";
   $("device-state").className = "state";
@@ -146,6 +163,7 @@ function onDisconnected() {
   $("device-state").textContent = "Не підключено";
   $("device-state").className = "state";
   $("device-info").hidden = true;
+  $("wifi").hidden = true;
   updateButtons();
 }
 
@@ -173,11 +191,21 @@ function updateButtons() {
     ? "Назва: від 1 до 24 знаків, латиниця, кирилиця, цифри; без пробілу на початку і в кінці."
     : "Конфігурація містить недопустимі значення.";
   $("write").disabled = !device || problems.length > 0;
+  const file = fileToFollow(config);
+  $("follow").textContent = file
+    ? `Це конфігурація ${file} з репозиторію: прилад із Wi-Fi стежитиме за цим файлом і сам встановить його зміни.`
+    : "Цієї конфігурації в такому вигляді немає в репозиторії: прилад не оновлюватиме її сам.";
+  $("wifi-write").disabled = !device || buildWifiPayload($("wifi-ssid").value, $("wifi-password").value) === null;
   $("download").disabled = problems.length > 0;
   // Mark what differs from the device, so a write is never a surprise.
   model.items.forEach((_, i) => {
     $(`item-${i}`).closest(".field").classList.toggle("changed", !!deviceConfig && deviceConfig.values[i] !== config.values[i]);
   });
+}
+
+/** The repository file the device may follow: only when the editor holds that file's content unchanged. */
+function fileToFollow(config) {
+  return selectedFile && sameConfig(config, selectedConfig) ? selectedFile : "";
 }
 
 function showResult(kind, text) {
@@ -190,31 +218,68 @@ function showResult(kind, text) {
 async function writeToDevice() {
   const config = currentConfig();
   if (checkConfig(config, model).length > 0 || !device) return;
-  const payload = buildPayload(config.values, config.name);
+  const file = deviceProto >= 2 ? fileToFollow(config) : "";
+  const payload = deviceProto >= 2 ? buildPayload2(config.values, config.name, file) : buildPayload(config.values, config.name);
   $("write").disabled = true;
   try {
-    const reply = await device.exchange("@put " + payload);
+    const reply = await device.exchange((deviceProto >= 2 ? "@put2 " : "@put ") + payload);
     if (reply !== "@ok") {
       const why = {
         "@err busy": "Прилад зараз працює з ESC. Дочекайтеся кінця і повторіть.",
         "@err crc": "Дані пошкоджено дорогою. Повторіть.",
         "@err value": "Прилад відхилив значення: вони не для цієї моделі ESC.",
         "@err name": "Прилад відхилив назву.",
+        "@err file": "Прилад відхилив назву файлу репозиторію.",
         "@err store": "Прилад не зміг зберегти конфігурацію.",
       }[reply] ?? `Прилад відповів: ${reply}`;
       showResult("bad", `Не записано. ${why}`);
       return;
     }
     // "Written" is said only after the device returned exactly what was sent.
-    const back = await device.exchange("@get");
+    const back = await device.exchange(deviceProto >= 2 ? "@get2" : "@get");
     if (back !== "@ok " + payload) {
       showResult("bad", "Не підтверджено: прилад повернув не те, що було надіслано. Повторіть запис.");
       return;
     }
     await refreshDevice();
-    showResult("good", `Записано в прилад і перевірено зворотним читанням: «${config.name}».`);
+    showResult("good", `Записано в прилад і перевірено зворотним читанням: «${config.name}»` +
+      (file ? `, файл ${file}.` : "."));
   } catch {
     showResult("bad", "Не записано: прилад не відповів. Перевірте кабель і підключіть прилад знову.");
+  } finally {
+    updateButtons();
+  }
+}
+
+async function writeWifi() {
+  const payload = buildWifiPayload($("wifi-ssid").value, $("wifi-password").value);
+  if (payload === null || !device) return;
+  const el = $("wifi-result");
+  const show = (kind, text) => {
+    el.hidden = false;
+    el.className = `banner ${kind}`;
+    el.textContent = text;
+  };
+  $("wifi-write").disabled = true;
+  try {
+    const reply = await device.exchange("@wifi " + payload);
+    if (reply === "@ok") {
+      $("wifi-password").value = "";
+      await refreshDevice();
+      // The password cannot be read back: the network name is what the device confirms.
+      show("good", "Збережено. Прилад підключиться до цієї мережі після наступного ввімкнення.");
+    } else {
+      const why = {
+        "@err busy": "Прилад зараз працює з ESC. Дочекайтеся кінця і повторіть.",
+        "@err crc": "Дані пошкоджено дорогою. Повторіть.",
+        "@err ssid": "Прилад відхилив назву мережі.",
+        "@err password": "Прилад відхилив пароль: порожній або від 8 до 63 знаків.",
+        "@err store": "Прилад не зміг зберегти налаштування.",
+      }[reply] ?? `Прилад відповів: ${reply}`;
+      show("bad", `Не збережено. ${why}`);
+    }
+  } catch {
+    show("bad", "Не збережено: прилад не відповів. Перевірте кабель і підключіть прилад знову.");
   } finally {
     updateButtons();
   }
@@ -253,8 +318,12 @@ function buildEditor() {
   $("name").addEventListener("input", updateButtons);
   $("write").addEventListener("click", writeToDevice);
   $("download").addEventListener("click", downloadFile);
+  $("wifi-ssid").addEventListener("input", updateButtons);
+  $("wifi-password").addEventListener("input", updateButtons);
+  $("wifi-write").addEventListener("click", writeWifi);
   $("defaults").addEventListener("click", () => {
     selectedFile = null;
+    selectedConfig = null;
     markSelected();
     const values = model.items.map((item) => item.default);
     while (values.length < model.slots) values.push(0);
@@ -300,6 +369,7 @@ async function loadList() {
       button.append(name, file);
       button.addEventListener("click", () => {
         selectedFile = entry.name;
+        selectedConfig = config;
         markSelected();
         showConfig(config);
       });
