@@ -5,6 +5,6 @@
   "compatibility_date": "2026-12-03",
   "workers_dev": false,      // no open copy on *.workers.dev: the Access rule covers only the custom host
   "preview_urls": false,
-  "routes": [{ "pattern": "esc.hippie.com.ua", "custom_domain": true }],
+  "routes": [{ "pattern": "esc-config.zodiacsys.net", "custom_domain": true }],
   "assets": { "directory": "." }
 }
