@@ -1,10 +1,21 @@
 {
   // The page is served as static assets of a Cloudflare Worker on its own host, behind Cloudflare Access.
+  // The same Worker answers POST /api/save (worker.js): it opens a pull request with one configuration file.
   // Deploy: npx wrangler deploy
   "name": "esc-configs",
   "compatibility_date": "2026-12-03",
   "workers_dev": false,      // no open copy on *.workers.dev: the Access rule covers only the custom host
   "preview_urls": false,
-  "routes": [{ "pattern": "esc.hippie.com.ua", "custom_domain": true }],
-  "assets": { "directory": "." }
+  "routes": [{ "pattern": "esc-config.zodiacsys.net", "custom_domain": true }],
+  // Page files are served directly; every other address (POST /api/save) reaches worker.js.
+  "main": "worker.js",
+  "assets": { "directory": ".", "binding": "ASSETS" },
+  "observability": { "enabled": true },   // the log says who saved what
+  "vars": {
+    "ACCESS_TEAM": "hippieua.cloudflareaccess.com",
+    // Audience tag of the Access application "esc-configs" (not a secret)
+    "ACCESS_AUD": "1c9edfc5e4d4173e85cd9d49993d101ab7ac5a9534eb89888087b883d86439d0",
+    // The GitHub App that opens pull requests; its private key is the secret GITHUB_APP_KEY (wrangler secret put)
+    "GITHUB_APP_ID": "6107303"
+  }
 }

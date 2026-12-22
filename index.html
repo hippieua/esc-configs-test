@@ -70,6 +70,19 @@
         </div>
       </form>
       <p id="result" class="banner" role="status" hidden></p>
+      <form id="save" autocomplete="off">
+        <h3>Зберегти в репозиторій</h3>
+        <p class="sub">Створює запит на зміну в GitHub. Конфігурація з'явиться у списку після перевірки та злиття власником.</p>
+        <label class="field">
+          <span>Файл (малі латинські літери, цифри, дефіс)</span>
+          <input id="save-file" type="text" maxlength="63" placeholder="plane-6s">
+        </label>
+        <p id="save-mode" class="state"></p>
+        <div class="row">
+          <button id="save-send" type="button" disabled>Зберегти в репозиторій</button>
+        </div>
+        <p id="save-result" class="banner" role="status" hidden></p>
+      </form>
     </section>
   </main>
   <script type="module" src="app.js"></script>

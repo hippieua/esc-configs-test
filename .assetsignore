@@ -11,3 +11,5 @@ tools
 README.md
 package.json
 wrangler.jsonc
+worker.js
+save.js

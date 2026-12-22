@@ -9,6 +9,8 @@ configuration into a programmer over Web Serial.
 | `models/*.json`            | Items, options and limits of an ESC model                                  |
 | `index.html`, `app.js`     | The page (Chrome or Edge on a computer; Web Serial is required)            |
 | `logic.js`                 | Line formats and checks shared by the page and its tests                   |
+| `worker.js`, `save.js`     | The save function: `POST /api/save` opens a pull request with one file     |
+| `wrangler.jsonc`           | Hosting on Cloudflare (Worker with static assets, behind Access)           |
 | `tools/check_configs.py`   | The check run on every pull request                                        |
 
 Checks: `python tools/check_configs.py`, `python -m unittest discover -s tests`, `node --test`.
