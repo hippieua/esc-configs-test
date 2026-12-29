@@ -1,6 +1,8 @@
-// The Cloudflare Worker behind esc-config.zodiacsys.net: serves the page files and answers POST /api/save.
-// The logic and its tests are in save.js; this file only connects it to the request and the Worker's settings.
+// The Cloudflare Worker behind esc-config.zodiacsys.net: serves the page files, answers POST /api/save and passes the
+// firmware files of our releases through (GET /api/firmware/<tag>/<file>).
+// The logic is in save.js and release-proxy.js, with tests; this file only connects it to the request and the Worker's settings.
 import model from "./models/skywalker-120a-v2.json";
+import { PREFIX, releaseFile } from "./release-proxy.js";
 import { accessEmail, checkSaveRequest, openPullRequest } from "./save.js";
 import { REPO } from "./settings.js";
 
@@ -37,7 +39,13 @@ async function save(request, env) {
 
 export default {
   async fetch(request, env) {
-    if (new URL(request.url).pathname === "/api/save") return save(request, env);
+    const { pathname } = new URL(request.url);
+    if (pathname === "/api/save") return save(request, env);
+    if (pathname.startsWith(PREFIX)) {
+      return releaseFile(request, {
+        repo: REPO, team: env.ACCESS_TEAM, aud: env.ACCESS_AUD, fetchFn: (...args) => fetch(...args), now: Math.floor(Date.now() / 1000),
+      });
+    }
     return env.ASSETS.fetch(request);
   },
 };

@@ -2,6 +2,7 @@
 .git
 .github
 .gitignore
+.gitattributes
 .assetsignore
 .wrangler
 node_modules
@@ -13,3 +14,4 @@ package.json
 wrangler.jsonc
 worker.js
 save.js
+release-proxy.js
