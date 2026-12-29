@@ -42,4 +42,8 @@ input, select { font: inherit; padding: 7px 9px; border-radius: 8px; border: 1px
 
 h3 { margin: 20px 0 4px; font-size: 1rem; }
 #wifi .sub, #save .sub { margin-bottom: 12px; }
+#firmware .state { margin-bottom: 10px; }
+.confirm { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; }
+.confirm input { width: auto; margin: 0; }
+progress { width: 100%; height: 12px; accent-color: var(--accent); }
 #save { margin-top: 24px; }

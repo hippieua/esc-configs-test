@@ -1,92 +1,31 @@
-// The configuration page: lists configurations from the repository, edits one, loads it into a programmer over Web Serial.
+// The configuration page: lists configurations from the repository, edits one, loads it into a programmer over Web Serial,
+// and updates the programmer's firmware.
 // All text from the repository and from the device goes into the page with textContent only.
+import { USB_VENDOR, openDevice, sendToLoader, waitForFirmware } from "./device.js";
+import { UpdateError, decide, downloadRelease, readRelease } from "./firmware.js";
+import { esptoolLoader, flashFiles } from "./flash.js";
 import {
-  LineSplitter, buildPayload, buildPayload2, buildWifiPayload, checkConfig, configFileText, modelMaxima, parseGet2Reply,
+  buildPayload, buildPayload2, buildWifiPayload, checkConfig, configFileText, modelMaxima, parseGet2Reply,
   parseGetReply, parseInfo, parseNet, sameConfig,
 } from "./logic.js";
 import { MODEL_ID, REPO } from "./settings.js";
 
 const $ = (id) => document.getElementById(id);
-const REPLY_TIMEOUT_MS = 3000;
 
 let model = null;
 let device = null;      // Device, when connected
+let knownPort = null;   // the port the operator chose
+let silent = false;     // a port is chosen, but no firmware answers on it
+let working = false;    // connecting, disconnecting or updating: nothing else may start
+let deviceInfo = null;  // the device's answer to @info
+let release = null;     // the latest firmware release as firmware.js reads it; null until it is known
 let deviceConfig = null; // {values, name, file} as read from the device, or null
 let deviceProto = 1;     // USB exchange protocol of the connected device
 let selectedFile = null;
 let selectedConfig = null; // the repository's content of selectedFile
 const repoFiles = new Map(); // file name -> configuration, as listed from the repository
 
-// ---- serial ----
-
-class Device {
-  constructor(port) {
-    this.port = port;
-    this.splitter = new LineSplitter();
-    this.waiting = null;
-    this.closed = false;
-  }
-
-  async open() {
-    await this.port.open({ baudRate: 115200 });
-    // Released control lines: opening the port must not reset the chip.
-    try { await this.port.setSignals({ dataTerminalReady: false, requestToSend: false }); } catch { /* not fatal */ }
-    this.writer = this.port.writable.getWriter();
-    this.readLoop();
-  }
-
-  async readLoop() {
-    const decoder = new TextDecoder();
-    try {
-      this.reader = this.port.readable.getReader();
-      for (;;) {
-        const { value, done } = await this.reader.read();
-        if (done) break;
-        for (const line of this.splitter.push(decoder.decode(value, { stream: true }))) {
-          // Only exchange lines matter; everything else is the device log.
-          if (line.startsWith("@") && this.waiting) {
-            const resolve = this.waiting;
-            this.waiting = null;
-            resolve(line);
-          }
-        }
-      }
-    } catch { /* the cable was pulled or the port closed */ }
-    this.closed = true;
-    onDisconnected();
-  }
-
-  async once(line) {
-    if (this.closed) throw new Error("closed");
-    const reply = new Promise((resolve, reject) => {
-      this.waiting = resolve;
-      setTimeout(() => {
-        if (this.waiting === resolve) {
-          this.waiting = null;
-          reject(new Error("timeout"));
-        }
-      }, REPLY_TIMEOUT_MS);
-    });
-    await this.writer.write(new TextEncoder().encode(line + "\n"));
-    return reply;
-  }
-
-  /** One retry: the chip may still be starting right after the port was opened. */
-  async exchange(line) {
-    try {
-      return await this.once(line);
-    } catch (err) {
-      if (err.message !== "timeout") throw err;
-      return this.once(line);
-    }
-  }
-
-  async close() {
-    try { await this.reader?.cancel(); } catch { /* already gone */ }
-    try { this.writer?.releaseLock(); } catch { /* already gone */ }
-    try { await this.port.close(); } catch { /* already gone */ }
-  }
-}
+// ---- device ----
 
 const NET_STATES = {
   off: "радіо вимкнено", joining: "підключається", checking: "перевіряє оновлення", ap: "чекає налаштування",
@@ -110,6 +49,7 @@ async function refreshDevice() {
   deviceConfig = reply === "@err none" ? null
     : deviceProto >= 2 ? parseGet2Reply(reply, model.slots) : parseGetReply(reply, model.slots);
   if (reply !== "@err none" && !deviceConfig) throw new Error("get");
+  deviceInfo = info;
   $("device-fw").textContent = info.fw;
   $("device-config").textContent = describe(deviceConfig);
   let net = null;
@@ -125,40 +65,83 @@ async function refreshDevice() {
 }
 
 async function connect() {
-  if (device) {
-    const old = device;
-    device = null;
-    await old.close();
+  if (device || silent) {
+    await disconnect();
     return;
   }
-  let port;
   try {
-    port = await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x303a }] });
+    knownPort = await navigator.serial.requestPort({ filters: [{ usbVendorId: USB_VENDOR }] });
   } catch {
     return; // the port dialog was closed
   }
-  const opened = new Device(port);
+  working = true;
+  $("fw-confirm").checked = false; // said about another device, or about this one before
+  $("fw-result").hidden = true;
+  $("device-state").textContent = "Підключення…";
+  $("device-state").className = "state";
+  updateButtons();
   try {
-    await opened.open();
-    device = opened;
+    device = await openDevice(navigator.serial, knownPort, 5000, onLost);
     await refreshDevice();
     $("connect").textContent = "Відключити";
   } catch (err) {
-    device = null;
-    await opened.close();
-    const why = {
-      timeout: "Прилад не відповідає. Можливо, у ньому стара прошивка або порт зайнятий іншою програмою.",
-      model: "Цей прилад для іншої моделі ESC.",
-      proto: "Прилад має новішу прошивку, ніж ця сторінка вміє.",
-    }[err.message] ?? "Не вдалося підключитися до приладу.";
-    $("device-state").textContent = why;
-    $("device-state").className = "state bad";
+    if (err.message === "timeout" || err.message === "closed") {
+      becomeSilent();
+    } else {
+      const old = device;
+      device = null;
+      await old?.close();
+      onDisconnected();
+      const why = {
+        port: "Порт не відкривається: можливо, його тримає інша програма або вкладка.",
+        model: "Цей прилад для іншої моделі ESC.",
+        proto: "Прилад має новішу прошивку, ніж ця сторінка вміє.",
+      }[err.message] ?? "Не вдалося підключитися до приладу.";
+      $("device-state").textContent = why;
+      $("device-state").className = "state bad";
+    }
+  } finally {
+    working = false;
+    updateButtons();
   }
+}
+
+async function disconnect() {
+  const old = device;
+  const wasSilent = silent;
+  device = null;
+  working = true;
   updateButtons();
+  await old?.close();
+  working = false;
+  onDisconnected();
+  if (wasSilent) $("device-state").textContent = "Відключено. Щоб прилад запустився знову, від'єднайте і приєднайте кабель USB.";
+}
+
+/** The port was lost without our asking: the cable was pulled, or the device restarted. */
+function onLost() {
+  if (working || silent) return; // whoever is working with the port finds out by itself
+  const old = device;
+  onDisconnected();
+  old?.close();
+}
+
+/** No answer to @info: an early firmware, a device that hangs, or one with a half-written firmware. */
+function becomeSilent() {
+  silent = true;
+  deviceInfo = null;
+  deviceConfig = null;
+  $("connect").textContent = "Відключити";
+  $("device-state").textContent = "Прилад не відповідає. Можливо, у ньому стара або недописана прошивка.";
+  $("device-state").className = "state bad";
+  $("device-info").hidden = true;
+  $("wifi").hidden = true;
 }
 
 function onDisconnected() {
   device = null;
+  silent = false;
+  deviceInfo = null;
   deviceConfig = null;
   $("connect").textContent = "Підключити прилад";
   $("device-state").textContent = "Не підключено";
@@ -166,6 +149,144 @@ function onDisconnected() {
   $("device-info").hidden = true;
   $("wifi").hidden = true;
   updateButtons();
+}
+
+// ---- firmware ----
+
+async function loadRelease() {
+  try {
+    const response = await fetch(`https://api.github.com/repos/${REPO.owner}/${REPO.name}/releases/latest`,
+      { headers: { Accept: "application/vnd.github+json" } });
+    if (!response.ok) throw new Error(String(response.status));
+    release = readRelease(await response.json());
+  } catch {
+    release = { error: "release" };
+  }
+  updateButtons();
+}
+
+function renderFirmware() {
+  const offer = decide(silent ? null : deviceInfo, release);
+  $("firmware").hidden = !silent && !deviceInfo;
+  $("fw-state").textContent = {
+    older: `Доступна версія ${release?.version}, у приладі ${deviceInfo?.fw}. Конфігурація та Wi-Fi збережуться.`,
+    silent: `Можна встановити прошивку ${release?.version}. Збережені в приладі конфігурація та Wi-Fi не стираються.`,
+    current: "Встановлено останню версію.",
+    newer: `У приладі новіша версія, ніж останній реліз (${release?.version}).`,
+    busy: "Прилад зараз працює з ESC. Дочекайтеся кінця і підключіть його знову.",
+    version: "Невідома версія прошивки: оновлення з цієї сторінки не пропонується.",
+    files: `Останній реліз (${release?.version}) не має файлів для оновлення через USB.`,
+    release: release ? "Не вдалося отримати відомості про реліз із GitHub." : "Перевірка останнього релізу…",
+  }[offer.reason];
+  const install = offer.action === "install";
+  $("fw-confirm-row").hidden = !install || working;
+  $("fw-row").hidden = offer.action === "none" || working;
+  $("fw-update").textContent = install ? "Встановити прошивку" : "Оновити прошивку";
+  $("fw-update").disabled = working || offer.action === "none" || (install && !$("fw-confirm").checked);
+}
+
+function firmwareStage(text, percent) {
+  $("fw-work").hidden = false;
+  $("fw-stage").textContent = percent === undefined ? text : `${text} ${percent} %`;
+  if (percent === undefined) $("fw-progress").removeAttribute("value");
+  else $("fw-progress").value = percent;
+}
+
+function firmwareResult(kind, text) {
+  const el = $("fw-result");
+  el.hidden = false;
+  el.className = `banner ${kind}`;
+  el.textContent = text;
+}
+
+const UPDATE_ERRORS = {
+  download: "Не вдалося завантажити файли прошивки. Перевірте інтернет, оновіть сторінку і увійдіть знову. Прилад не змінено.",
+  checksum: "Файли прошивки пошкоджено під час завантаження. Повторіть. Прилад не змінено.",
+  image: "Файл релізу не є прошивкою цієї версії. Прилад не змінено. Повідомте власника.",
+  loader: "Не вдалося перевести чип у завантажувач. Прилад не змінено. Повторіть; якщо не допоможе, під'єднайте USB із затиснутою " +
+    "кнопкою BOOT на платі (корпус треба відкрити).",
+  chip: "Це не плата програматора: інший чип або обсяг пам'яті. Нічого не записано.",
+  write: "Запис не завершено. Прилад не можна використовувати. Перевірте кабель і повторіть встановлення.",
+  unconfirmed: "Прошивку записано, але прилад не підтвердив нову версію. Не використовуйте його. Від'єднайте і приєднайте USB, " +
+    "підключіться знову.",
+  port: "Порт приладу не знайдено. Перевірте кабель, залиште під'єднаним лише один програматор і повторіть.",
+};
+
+async function updateFirmware() {
+  if (working || decide(silent ? null : deviceInfo, release).action === "none") return;
+  const wasSilent = silent;
+  working = true;
+  $("fw-result").hidden = true;
+  updateButtons();
+  try {
+    let before = null;
+    if (!wasSilent) {
+      firmwareStage("Перевірка приладу…");
+      await refreshDevice(); // its state now, not at the time of connecting
+      if (decide(deviceInfo, release).action !== "update") return;
+      before = deviceConfig;
+    }
+    firmwareStage("Завантаження прошивки…");
+    const [files, makeLoader] = await Promise.all([
+      downloadRelease(release, (url) => fetch(url, { cache: "no-store" })),
+      esptoolLoader().catch((err) => { throw new UpdateError("download", err.message); }),
+    ]);
+    firmwareStage("Вхід у завантажувач чипа…");
+    const old = device;
+    device = null;
+    await old?.close();
+    if (wasSilent) knownPort = await sendToLoader(navigator.serial, knownPort);
+    await flashFiles({
+      loader: makeLoader(knownPort), files,
+      onProgress: (percent) => firmwareStage("Запис, не від'єднуйте кабель:", percent),
+    });
+    firmwareStage("Перезапуск приладу…");
+    try {
+      device = (await waitForFirmware(navigator.serial, knownPort, 20000, onLost)).device;
+      knownPort = device.port;
+      silent = false;
+      await refreshDevice();
+      $("connect").textContent = "Відключити";
+    } catch (err) {
+      throw new UpdateError("unconfirmed", err.message, true);
+    }
+    // "Updated" is said only after the device itself named the new version.
+    if (deviceInfo.fw !== release.version) throw new UpdateError("unconfirmed", deviceInfo.fw, true);
+    if (before && !(sameConfig(before, deviceConfig) && (before.file ?? "") === (deviceConfig.file ?? ""))) {
+      firmwareResult("bad", `Прошивку ${release.version} встановлено, але конфігурація в приладі тепер інша. Перевірте її і запишіть знову.`);
+    } else {
+      const config = !deviceConfig ? " Конфігурації в приладі немає: запишіть її нижче."
+        : wasSilent ? ` У приладі конфігурація «${deviceConfig.name || "Без назви"}»: перевірте її перед роботою.` : " Конфігурація та сама.";
+      firmwareResult("good", `Прилад відповів версією ${release.version}.${config}`);
+    }
+    $("fw-confirm").checked = false;
+  } catch (err) {
+    console.error(err);
+    const code = err instanceof UpdateError ? err.code : err.message;
+    firmwareResult("bad", UPDATE_ERRORS[code] ?? "Прилад перестав відповідати. Перевірте кабель і повторіть.");
+    await afterFailure(err.touched === true);
+  } finally {
+    working = false;
+    $("fw-work").hidden = true;
+    updateButtons();
+  }
+}
+
+/** Back to a state the operator can go on from: the old firmware again, or "does not answer" with a repeat. */
+async function afterFailure(touched) {
+  if (device && !touched && !silent && !device.closed) return; // it failed before the port was given away
+  const old = device;
+  device = null;
+  await old?.close();
+  if (!touched && !silent) {
+    try {
+      device = (await waitForFirmware(navigator.serial, knownPort, 8000, onLost)).device;
+      knownPort = device.port;
+      await refreshDevice();
+      return;
+    } catch { /* it does not answer any more */ }
+  }
+  becomeSilent();
 }
 
 // ---- editor ----
@@ -184,6 +305,9 @@ function showConfig(config) {
 
 function updateButtons() {
   if (!model) return;
+  const ready = !!device && !silent && !working;
+  $("connect").disabled = working;
+  renderFirmware();
   const config = currentConfig();
   const problems = checkConfig(config, model);
   const nameBad = problems.includes("name");
@@ -191,7 +315,7 @@ function updateButtons() {
   $("problems").textContent = nameBad
     ? "Назва: від 1 до 24 знаків, латиниця, кирилиця, цифри; без пробілу на початку і в кінці."
     : "Конфігурація містить недопустимі значення.";
-  $("write").disabled = !device || problems.length > 0;
+  $("write").disabled = !ready || problems.length > 0;
   const file = fileToFollow(config);
   $("follow").textContent = file
     ? `Це конфігурація ${file} з репозиторію: прилад із Wi-Fi стежитиме за цим файлом і сам встановить його зміни.`
@@ -202,7 +326,7 @@ function updateButtons() {
     : target.mode === "update" ? `Буде запропоновано зміну наявного файлу ${target.file}. Після злиття прилади з Wi-Fi, що стежать за ним, оновляться самі.`
     : `Буде запропоновано новий файл ${target.file}.`;
   $("save-send").disabled = problems.length > 0 || !target || target.mode === "same";
-  $("wifi-write").disabled = !device || buildWifiPayload($("wifi-ssid").value, $("wifi-password").value) === null;
+  $("wifi-write").disabled = !ready || buildWifiPayload($("wifi-ssid").value, $("wifi-password").value) === null;
   $("download").disabled = problems.length > 0;
   // Mark what differs from the device, so a write is never a surprise.
   model.items.forEach((_, i) => {
@@ -282,7 +406,7 @@ function showResult(kind, text) {
 
 async function writeToDevice() {
   const config = currentConfig();
-  if (checkConfig(config, model).length > 0 || !device) return;
+  if (checkConfig(config, model).length > 0 || !device || working) return;
   const file = deviceProto >= 2 ? fileToFollow(config) : "";
   const payload = deviceProto >= 2 ? buildPayload2(config.values, config.name, file) : buildPayload(config.values, config.name);
   $("write").disabled = true;
@@ -318,7 +442,7 @@ async function writeToDevice() {
 
 async function writeWifi() {
   const payload = buildWifiPayload($("wifi-ssid").value, $("wifi-password").value);
-  if (payload === null || !device) return;
+  if (payload === null || !device || working) return;
   const el = $("wifi-result");
   const show = (kind, text) => {
     el.hidden = false;
@@ -465,7 +589,10 @@ async function start() {
   $("defaults").click();
   if ("serial" in navigator) {
     $("connect").addEventListener("click", connect);
-    navigator.serial.addEventListener("disconnect", () => device?.close());
+    $("fw-update").addEventListener("click", updateFirmware);
+    $("fw-confirm").addEventListener("change", updateButtons);
+    addEventListener("beforeunload", (e) => { if (working) e.preventDefault(); });
+    loadRelease();
   } else {
     $("no-serial").hidden = false;
     $("connect").disabled = true;

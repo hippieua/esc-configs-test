@@ -29,6 +29,22 @@
         <dt>Файл у репозиторії</dt><dd id="device-file"></dd>
         <dt>Wi-Fi</dt><dd id="device-net"></dd>
       </dl>
+      <div id="firmware" hidden>
+        <h3>Прошивка приладу</h3>
+        <p id="fw-state" class="state"></p>
+        <label id="fw-confirm-row" class="confirm" hidden>
+          <input id="fw-confirm" type="checkbox">
+          <span>Це наш програматор, і ESC до нього не під'єднаний</span>
+        </label>
+        <div class="row" id="fw-row">
+          <button id="fw-update" type="button" disabled>Оновити прошивку</button>
+        </div>
+        <div id="fw-work" hidden>
+          <progress id="fw-progress" max="100" aria-labelledby="fw-stage"></progress>
+          <p id="fw-stage" class="state" role="status"></p>
+        </div>
+        <p id="fw-result" class="banner" role="status" hidden></p>
+      </div>
       <form id="wifi" autocomplete="off" hidden>
         <h3>Wi-Fi приладу</h3>
         <p class="sub">Через Wi-Fi прилад після ввімкнення сам перевіряє конфігурацію та прошивку. Мережа 2,4 ГГц.</p>
